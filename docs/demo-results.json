@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "source_revision": "94ba9c0384667d74bb42c1883e154bc63e3a63ec",
+  "source_revision": "3d14cd911c9c32efae64859e8979eb721dc13522",
   "scope": "Read-only cut preview on the bundled five-turn synthetic Claude transcript; no live session or snapshot store is modified.",
   "steps": [
     {
