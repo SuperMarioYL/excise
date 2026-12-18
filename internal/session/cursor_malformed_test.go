@@ -60,14 +60,31 @@ func TestCursorSQLiteMalformedBubblesPreserved(t *testing.T) {
 		if len(lines) != 4 {
 			t.Errorf("sidecar lines = %d, want 4 (valid b-2 + 3 placeholders):\n%s", len(lines), sidecar)
 		}
+		for _, id := range []string{"b-bad-empty", "b-bad-trunc", "b-bad-scalar"} {
+			if !strings.Contains(string(sidecar), id) {
+				t.Errorf("sidecar lost malformed bubble id %s:\n%s", id, sidecar)
+			}
+		}
 		// Reloading the sidecar through the loader must still expose all four
-		// rows (valid bubble + preserved placeholder rows).
+		// rows (valid bubble + preserved placeholder rows) with their original
+		// ids and clearly marked system-placeholder previews.
 		reloaded, err := (&CursorLoader{}).Load(db)
 		if err != nil {
 			t.Fatalf("reload sidecar: %v", err)
 		}
 		if len(reloaded.Turns) != 4 {
 			t.Errorf("reloaded sidecar turns = %d, want 4 (none silently dropped)", len(reloaded.Turns))
+		}
+		for _, turn := range reloaded.Turns {
+			if !strings.HasPrefix(turn.ID, "b-bad-") {
+				continue
+			}
+			if turn.Role != RoleSystem {
+				t.Errorf("reloaded placeholder %s role = %s, want system", turn.ID, turn.Role)
+			}
+			if !strings.Contains(turn.Preview, "unparseable Cursor bubble") {
+				t.Errorf("reloaded placeholder %s preview = %q, want clearly marked marker", turn.ID, turn.Preview)
+			}
 		}
 	})
 	if !strings.Contains(stderrText, "malformed Cursor bubble") {

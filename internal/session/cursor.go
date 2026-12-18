@@ -53,16 +53,33 @@ import (
 type CursorLoader struct{}
 
 type cursorBubble struct {
-	BubbleID    string          `json:"bubbleId"`
-	Type        int             `json:"type"`
-	Text        string          `json:"text"`
-	Richtext    string          `json:"richtext,omitempty"`
-	ToolResults []cursorTool    `json:"toolResults,omitempty"`
-	ToolFormers []cursorTool    `json:"toolFormers,omitempty"`
-	Timestamp   string          `json:"timestamp,omitempty"`
-	TokenCount  cursorTokenCnt  `json:"tokenCount,omitempty"`
+	BubbleID    string         `json:"bubbleId"`
+	Type        int            `json:"type"`
+	Text        string         `json:"text"`
+	Richtext    string         `json:"richtext,omitempty"`
+	ToolResults []cursorTool   `json:"toolResults,omitempty"`
+	ToolFormers []cursorTool   `json:"toolFormers,omitempty"`
+	Timestamp   string         `json:"timestamp,omitempty"`
+	TokenCount  cursorTokenCnt `json:"tokenCount,omitempty"`
+	// ExciseUnparseable marks a placeholder synthesized by loadSqlite for a
+	// malformed cursorDiskKV row. Carrying the original bubble id and raw value
+	// in a valid JSON bubble keeps the row visible to `excise list` and makes
+	// the sidecar self-describing instead of a bare unparseable payload.
+	ExciseUnparseable bool   `json:"exciseUnparseable,omitempty"`
+	ExciseRaw         string `json:"exciseRaw,omitempty"`
 	// permit unknown fields
 	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// cursorPlaceholderBubble is the serialized shape of a malformed sqlite row's
+// placeholder. It carries no empty optional fields so the sidecar row stays
+// compact while remaining a valid Cursor bubble for reload.
+type cursorPlaceholderBubble struct {
+	BubbleID          string `json:"bubbleId"`
+	Type              int    `json:"type"`
+	Text              string `json:"text"`
+	ExciseUnparseable bool   `json:"exciseUnparseable"`
+	ExciseRaw         string `json:"exciseRaw,omitempty"`
 }
 
 type cursorTool struct {
@@ -229,19 +246,21 @@ func (l *CursorLoader) loadSqlite(path string) (*Session, error) {
 		if err := json.Unmarshal(r.value, &b); err != nil {
 			// Preserve the row as a clearly marked system placeholder instead of
 			// silently dropping it: an incomplete sidecar must never be reported
-			// as a clean success. Non-JSON values are re-encoded as a JSON string
-			// so the sidecar envelope itself stays valid JSON.
+			// as a clean success. Encode a real bubble object carrying the
+			// original key's bubbleId and raw payload so the row still identifies
+			// itself after the sidecar round-trip.
 			malformed = append(malformed, r.bubble)
-			raw := r.value
-			if !json.Valid(raw) {
-				if enc, encErr := json.Marshal(string(raw)); encErr == nil {
-					raw = enc
-				}
-			}
+			preview := fmt.Sprintf("[unparseable Cursor bubble %s, preserved verbatim]", r.bubble)
+			raw, _ := json.Marshal(cursorPlaceholderBubble{
+				BubbleID:          r.bubble,
+				Text:              preview,
+				ExciseUnparseable: true,
+				ExciseRaw:         string(r.value),
+			})
 			sess.Turns = append(sess.Turns, Turn{
 				ID:      r.bubble,
 				Role:    RoleSystem,
-				Preview: fmt.Sprintf("[unparseable Cursor bubble %s, preserved verbatim]", r.bubble),
+				Preview: preview,
 				Raw:     raw,
 			})
 			continue
@@ -271,6 +290,9 @@ func bubbleToTurn(b *cursorBubble, raw []byte, lineNo int) Turn {
 	}
 	if len(b.ToolResults) > 0 && strings.TrimSpace(b.Text) == "" {
 		role = RoleTool
+	}
+	if b.ExciseUnparseable {
+		role = RoleSystem
 	}
 	text := b.Text
 	if text == "" && b.Richtext != "" {
