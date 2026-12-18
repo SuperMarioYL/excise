@@ -1,4 +1,4 @@
-[简体中文](./README.zh-CN.md) · [Website](https://excise.lei6393.com) · [GitHub](https://github.com/SuperMarioYL/excise)
+[简体中文](./README.zh-CN.md) · [Website](https://excise.lei6393.com) · [GitHub](https://github.com/SuperMarioYL/excise) · [Apache-2.0 License](./LICENSE)
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/presentation/hero-mobile-dark.svg">
@@ -19,7 +19,7 @@ A failed detour can consume context while the rest of a session remains useful. 
 
 - **Keep the useful turns** — Select a range instead of discarding the entire session.
 - **Inspect before writing** — Dry-run shows the proposed transcript diff.
-- **Keep recoverable edits** — Existing write targets get a compressed snapshot.
+- **Keep recoverable edits** — Existing write targets get a compressed snapshot, and rollback restores the recorded path from any working directory.
 
 ## Architecture
 
@@ -32,17 +32,17 @@ A failed detour can consume context while the rest of a session remains useful. 
 
 Format loaders produce a shared turn model. Heuristics rank removal candidates; optional model reranking refines the shortlist. The dependency graph checks selected turns, the TUI or cut command presents a diff, and writers apply changes with snapshot and edit-log support.
 
-| Component | Responsibility |
-| --- | --- |
-| `Transcript loaders` | internal/session |
-| `Suggestions + rerank` | internal/suggest; internal/llm |
-| `Dependency graph` | internal/session/dependency.go |
-| `Diff + write` | internal/tui; session/writer.go |
-| `Snapshots` | internal/safety |
+| Component | Where it lives | Responsibility |
+| --- | --- | --- |
+| Transcript loaders | `internal/session` | Parse Claude JSONL and Cursor JSONL/SQLite into one turn model |
+| Suggestions + rerank | `internal/suggest`; `internal/llm` | Score heuristics and optionally rerank the shortlist with Ollama or a remote endpoint |
+| Dependency graph | `internal/session/dependency.go` | Pull paired tool results and warn about dangling tool references |
+| Diff + write | `internal/tui`; `internal/session/writer.go` | Preview the cut and write the edited transcript |
+| Snapshots | `internal/safety` | Gzip snapshots, rollback and the edit log |
 
 ## Install and quickstart
 
-Use the runtime version declared in the repository manifest. The source installation below makes the included example reproducible.
+Use the Go version declared in `go.mod` (Go 1.24). The source installation below makes the included example reproducible.
 
 ```bash
 git clone https://github.com/SuperMarioYL/excise.git
@@ -92,9 +92,34 @@ go run ./cmd/excise cut 5 testdata/claude_session_simple.jsonl --dry-run
 go run ./cmd/excise pick session.jsonl
 ```
 
+| Command | Purpose |
+| --- | --- |
+| `excise list [path]` | Print the turn table; read-only. |
+| `excise suggest [path] [--top N] [--min-score S] [--json] [--llm]` | Rank removal candidates; read-only. `--top 0` shows all candidates. |
+| `excise cut <range> [path] [--dry-run] [--yes] [--force]` | Remove a 1-based range such as `5-7,9` after the dependency check. |
+| `excise pick [path] [--no-suggest] [--llm]` | Review suggestions and cut interactively. |
+| `excise rollback --list` / `excise rollback <id> [--to path]` | List snapshots or restore one. |
+| `excise ping --llm` | Probe the configured LLM backend without a session; writes nothing. |
+
 ## Configuration
 
---tool selects auto, claude or cursor; unknown values and format mismatches fail, and zero-arg discovery follows the selected tool. An explicit --session path overrides the positional path. cut uses 1-based ranges such as 5-7,9 and rejects an empty or separator-only range; --dry-run prints the diff, --yes accepts a real write, and --force overrides dependency warnings. Cut aborts if the transcript changed on disk after it was loaded. Claude interior cuts rewrite surviving parentUuid links to the nearest surviving ancestor (or null). Cursor SQLite cuts accumulate in an existing .excised.jsonl sidecar, leave the live database untouched, and preserve malformed bubble rows as marked system placeholders with a warning. Snapshots live in ~/.excise and are pruned across all session directories after 30 days on a later snapshot write; the edit log records the absolute transcript path, so rollback ID restores that file from any working directory and skips malformed log lines. rollback --list lists IDs; rollback ID --to path selects a destination explicitly. Optional excise.toml is loaded from the project or XDG config, with [llm] backend, model, host, top_n, timeout_sec, provider, api_key, api_key_env and base_url; an explicit --top N still bounds the rows printed under --llm, and a rerank reply whose turn IDs match no shortlist entry falls back to heuristic ranking.
+- **Tool and session selection** — `--tool auto|claude|cursor`; unknown values and format mismatches fail, and zero-arg discovery follows the selected tool. An explicit `--session` path overrides the positional argument.
+- **Cut behaviour** — `cut` uses 1-based ranges such as `5-7,9` and rejects an empty or separator-only range; `--dry-run` prints the diff, `--yes` accepts a real write, and `--force` overrides dependency warnings. A cut aborts if the transcript changed on disk after it was loaded. Claude interior cuts rewrite surviving `parentUuid` links to the nearest surviving ancestor (or `null`). Cursor SQLite cuts accumulate in an existing `.excised.jsonl` sidecar, leave the live database untouched, and preserve malformed bubble rows as marked system placeholders with a warning.
+- **Snapshots and rollback** — Snapshots live in `~/.excise` and are pruned across all session directories after 30 days on a later snapshot write. The edit log records the absolute transcript path, so `rollback ID` restores that file from any working directory and skips malformed log lines. `rollback --list` lists IDs; `rollback ID --to path` selects a destination explicitly.
+- **LLM configuration** — Optional `excise.toml` is loaded from the project or XDG config. `[llm]` supports `backend`, `model`, `host`, `top_n`, `timeout_sec`, `provider`, `api_key`, `api_key_env` and `base_url`. The default backend is local Ollama; a remote provider is reached only when `backend = "remote"` (in the file or via `--llm-backend`) is set together with a provider and a key. `--llm-provider`, `--llm-model` and `--llm-host` (Ollama) override the file. An explicit `--top N` still bounds the rows printed under `--llm`, and a rerank reply whose turn IDs match no shortlist entry falls back to heuristic ranking.
+
+```toml
+[llm]
+backend = "ollama"            # default; "remote" opts into a remote provider
+host = "http://localhost:11434"
+model = "llama3.2"
+top_n = 5
+timeout_sec = 20
+# For backend = "remote":
+# provider = "openai"         # openai | anthropic | openrouter
+# api_key_env = "OPENAI_API_KEY"
+# base_url = "https://api.openai.com"
+```
 
 ## Integrations and responsibilities
 
@@ -110,7 +135,7 @@ Choose the input and output route that matches your workflow. The local example 
 | Route | Implemented role |
 | --- | --- |
 | Claude Code JSONL | Read and rewrite supported records |
-| Cursor JSONL / SQLite | SQLite writes an excised sidecar |
+| Cursor JSONL / SQLite | SQLite writes an excised sidecar and leaves the live database untouched |
 | TUI / range CLI | Interactive or explicit selection |
 | Ollama / remote API | Opt-in shortlist reranking |
 | Gzip snapshots | Rollback for an existing write target |
@@ -125,4 +150,4 @@ More transcript adapters and broader end-to-end compatibility checks are future 
 
 ## License and contributions
 
-See [LICENSE](./LICENSE). When reporting an issue, include a minimal input, the command, and the observed output.
+Excise is licensed under the Apache License 2.0; see [LICENSE](./LICENSE). When reporting an issue, include a minimal input, the command, and the observed output.

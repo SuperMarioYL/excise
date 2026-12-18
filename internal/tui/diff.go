@@ -37,8 +37,11 @@ func DiffSummary(s *session.Session, toCut map[string]bool) string {
 }
 
 func short(id string) string {
-	if len(id) <= 8 {
+	// Slice on a rune boundary, not a byte offset, so a non-ASCII turn id
+	// never produces invalid UTF-8 in a diff or dependency warning.
+	r := []rune(id)
+	if len(r) <= 8 {
 		return id
 	}
-	return id[:8]
+	return string(r[:8])
 }

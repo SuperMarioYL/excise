@@ -208,6 +208,32 @@ func TestLexiconMatchEmpty(t *testing.T) {
 	}
 }
 
+func TestLexiconNormalizationAndAllMatches(t *testing.T) {
+	// Case-insensitive, whitespace-collapsed matching picks the highest-weight hit.
+	if m := LexiconMatch("NO,   TRY A DIFFERENT APPROACH"); m.Phrase != "try a different approach" {
+		t.Errorf("case/whitespace normalized match = %+v, want try a different approach", m)
+	}
+	// A short ASCII token surrounded by multibyte text still matches on both sides.
+	if m := LexiconMatch("我选了no这个"); m.Phrase != "no" {
+		t.Errorf("multibyte-adjacent 'no' match = %+v, want no", m)
+	}
+	if m := LexiconMatch("notes and knots"); m.Phrase == "no" {
+		t.Errorf("'no' matched inside an ASCII word: %+v", m)
+	}
+	all := AllLexiconMatches("no, that's wrong, undo that")
+	if len(all) < 3 {
+		t.Fatalf("AllLexiconMatches returned %d matches, want >= 3: %+v", len(all), all)
+	}
+	for i := 1; i < len(all); i++ {
+		if all[i].Weight > all[i-1].Weight {
+			t.Errorf("AllLexiconMatches not sorted by weight desc: %+v", all)
+		}
+	}
+	if all[0].Phrase != "that's wrong" {
+		t.Errorf("AllLexiconMatches top = %q, want %q", all[0].Phrase, "that's wrong")
+	}
+}
+
 // --- Cursor Raw shape regression coverage (v0.6.0:
 // fix-cursor-sqlite-heuristics-bare-bubble-raw) ---
 //

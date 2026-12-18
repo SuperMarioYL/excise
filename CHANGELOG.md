@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Previews truncate by rune count, not UTF-8 bytes.** 60 CJK characters now
   stay intact like 60 ASCII characters, and 130-rune inputs cap at 117 runes
   plus `...`. New test `internal/session/preview_text_test.go`.
+- **Turn IDs in cut previews and dependency warnings truncate on rune
+  boundaries**, so non-ASCII ids never produce invalid UTF-8. Tests in
+  `internal/tui/model_test.go`.
 - **Expired snapshots are pruned across all session directories** on
   `BeforeWrite`, while fresh snapshots, non-snapshot files, and files outside
   the snapshots root are untouched. New test

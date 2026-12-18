@@ -31,7 +31,8 @@ type CorrectionPhrase struct {
 // is a single-file change.
 //
 // Entries are ordered from short / generic / low-weight to long / specific /
-// high-weight so the scanner can stop on the first high-weight hit.
+// high-weight for readability; LexiconMatch scans every entry and returns the
+// highest-weight match rather than stopping at the first hit.
 var CorrectionLexicon = []CorrectionPhrase{
 	// --- English ---
 	{Phrase: "no", Weight: 0.30},
