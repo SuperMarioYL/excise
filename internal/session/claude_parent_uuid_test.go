@@ -166,6 +166,40 @@ func TestClaudeNoiseRowParentUUIDPreservedVerbatim(t *testing.T) {
 	}
 }
 
+// A parentUuid-shaped key nested inside message/tool input must stay
+// byte-verbatim; only the top-level parentUuid field is rewritten.
+func TestClaudeNestedParentUUIDIsNotRewritten(t *testing.T) {
+	path := writeFixtureCopy(t, fixtureSimple)
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimRight(string(original), "\n"), "\n")
+	nested := `{"type":"user","uuid":"u-0002","sessionId":"sess-simple","timestamp":"2026-05-18T10:00:30.000Z","message":{"role":"user","content":[{"type":"tool_use","id":"toolu_nested","name":"Edit","input":{"parentUuid":"nested-keep","text":"keep me"}}]},"parentUuid":"a-0001"}`
+	lines[2] = nested
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	surviving := writeExcision(t, path, map[string]bool{"a-0001": true})
+	for _, turn := range surviving {
+		if turn.ID == "u-0002" {
+			if turn.ParentID != "u-0001" {
+				t.Errorf("u-0002 parentUuid = %q, want surviving ancestor u-0001", turn.ParentID)
+			}
+		}
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(after), `"input":{"parentUuid":"nested-keep","text":"keep me"}`) {
+		t.Errorf("nested parentUuid payload was modified:\n%s", after)
+	}
+	if !strings.Contains(string(after), `"parentUuid":"u-0001"`) {
+		t.Errorf("top-level parentUuid was not rewritten:\n%s", after)
+	}
+}
+
 // When no ancestor survives, the rewritten parentUuid is null.
 func TestClaudeNoSurvivingAncestorWritesNull(t *testing.T) {
 	path := writeFixtureCopy(t, fixtureSimple)

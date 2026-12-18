@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -348,16 +347,113 @@ func emitClaudeTurns(w io.Writer, turns []Turn) error {
 	return nil
 }
 
-// claudeParentUUIDPattern matches a top-level JSON "parentUuid" field and its
-// string-or-null value, so the writer can patch only that value while keeping
-// every other byte of the line verbatim.
-var claudeParentUUIDPattern = regexp.MustCompile(`("parentUuid"[ \t\r\n]*:[ \t\r\n]*)("(?:[^"\\]|\\.)*"|null)`)
+// claudeParentUUIDSpan locates the value bytes of the top-level "parentUuid"
+// member of a JSON object line. It returns ok=false unless that value is a
+// string or null, so the writer patches only that span and leaves every other
+// byte of the line — including nested keys in tool inputs — verbatim.
+func claudeParentUUIDSpan(raw []byte) (int, int, bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return 0, 0, false
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return 0, 0, false
+	}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return 0, 0, false
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return 0, 0, false
+		}
+		valueStart := skipJSONSpace(raw, int(dec.InputOffset()))
+		if valueStart < len(raw) && raw[valueStart] == ':' {
+			valueStart = skipJSONSpace(raw, valueStart+1)
+		}
+		valueTok, err := dec.Token()
+		if err != nil {
+			return 0, 0, false
+		}
+		if key == "parentUuid" {
+			end, ok := claudeParentUUIDValueEnd(raw, valueStart, valueTok)
+			if !ok {
+				return 0, 0, false
+			}
+			return valueStart, end, true
+		}
+		if err := skipJSONValue(dec, valueTok); err != nil {
+			return 0, 0, false
+		}
+	}
+	return 0, 0, false
+}
 
-// rewriteClaudeParentUUID returns raw with its parentUuid value replaced by
-// desired (null when desired is empty). When deserialized target is the same
-// as the line's current parentUuid (or the line is not Claude-shaped JSON),
-// raw is returned unchanged — keeping leaf cuts and untouched records
-// byte-identical to previous releases.
+func claudeParentUUIDValueEnd(raw []byte, start int, tok json.Token) (int, bool) {
+	if tok == nil {
+		if bytes.HasPrefix(raw[start:], []byte("null")) {
+			return start + len("null"), true
+		}
+		return 0, false
+	}
+	if _, ok := tok.(string); !ok {
+		return 0, false
+	}
+	if start >= len(raw) || raw[start] != '"' {
+		return 0, false
+	}
+	for i := start + 1; i < len(raw); i++ {
+		switch raw[i] {
+		case '\\':
+			i++
+		case '"':
+			return i + 1, true
+		}
+	}
+	return 0, false
+}
+
+func skipJSONValue(dec *json.Decoder, tok json.Token) error {
+	delim, ok := tok.(json.Delim)
+	if !ok || (delim != '{' && delim != '[') {
+		return nil
+	}
+	depth := 1
+	for depth > 0 {
+		t, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if d, ok := t.(json.Delim); ok {
+			if d == '{' || d == '[' {
+				depth++
+			} else {
+				depth--
+			}
+		}
+	}
+	return nil
+}
+
+func skipJSONSpace(raw []byte, i int) int {
+	for i < len(raw) {
+		switch raw[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+// rewriteClaudeParentUUID returns raw with its top-level parentUuid value
+// replaced by desired (null when desired is empty). When the line's current
+// parentUuid already matches (or the line is not Claude-shaped JSON), raw is
+// returned unchanged — keeping leaf cuts and untouched records byte-identical
+// to previous releases.
 func rewriteClaudeParentUUID(raw []byte, desired string) []byte {
 	// Leave preserved verbatim rows (unparseable lines, noise rows) untouched:
 	// only valid Claude turn records (those carrying a uuid) participate in
@@ -370,8 +466,8 @@ func rewriteClaudeParentUUID(raw []byte, desired string) []byte {
 	if probe.ParentUUID == desired {
 		return raw
 	}
-	loc := claudeParentUUIDPattern.FindSubmatchIndex(raw)
-	if loc == nil {
+	start, end, ok := claudeParentUUIDSpan(raw)
+	if !ok {
 		return raw
 	}
 	var replacement []byte
@@ -385,8 +481,8 @@ func rewriteClaudeParentUUID(raw []byte, desired string) []byte {
 		replacement = b
 	}
 	out := make([]byte, 0, len(raw)+len(replacement))
-	out = append(out, raw[:loc[4]]...)
+	out = append(out, raw[:start]...)
 	out = append(out, replacement...)
-	out = append(out, raw[loc[5]:]...)
+	out = append(out, raw[end:]...)
 	return out
 }
