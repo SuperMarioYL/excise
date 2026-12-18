@@ -5,6 +5,50 @@ All notable changes to **Excise** are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0] — 2026-12-19
+
+### Fixed
+- **Interior Claude cuts rewrite `parentUuid` past removed turns.** Surviving
+  records whose parent was excised now link to the nearest surviving ancestor
+  (or `null`), updating only that field; leaf cuts stay byte-identical. New
+  test `internal/session/claude_parent_uuid_test.go`.
+- **Repeated Cursor SQLite cuts accumulate in the existing sidecar.** Loading
+  a `state.vscdb` with `<db>.excised.jsonl` present reads the edited sidecar
+  instead of rebuilding from the live database, so a second cut no longer
+  restores the first cut's removals. The live database stays untouched and the
+  edit log records each delta. New tests
+  `internal/session/cursor_recut_test.go` and `cmd/excise/commit_closure_test.go`.
+- **Commits abort when the transcript changed on disk after load.** The loader
+  records the write target's size/mtime; `commitExcise` re-stats before
+  snapshotting, rewriting, or logging. New test
+  `cmd/excise/stale_session_test.go`.
+- **Malformed edit-log lines no longer hide later rollback entries.**
+  `lookupSourcePath` scans line by line and skips undecodable lines, so a
+  corrupt prefix cannot break bare `excise rollback <id>`. New test
+  `internal/safety/editlog_lookup_test.go`.
+- **Previews truncate by rune count, not UTF-8 bytes.** 60 CJK characters now
+  stay intact like 60 ASCII characters, and 130-rune inputs cap at 117 runes
+  plus `...`. New test `internal/session/preview_text_test.go`.
+- **Expired snapshots are pruned across all session directories** on
+  `BeforeWrite`, while fresh snapshots, non-snapshot files, and files outside
+  the snapshots root are untouched. New test
+  `internal/safety/prune_retention_test.go`.
+- **Rerank replies whose `turn_id`s match nothing in the shortlist now fail as
+  `ErrLLMUnavailable`**, triggering the documented heuristic fallback instead
+  of reporting `UsedLLM=true`. Applies to both Ollama and remote rerankers.
+  New test `internal/llm/rerank_unmatched_test.go`.
+- **Malformed Cursor SQLite bubbles are preserved as marked system
+  placeholders with a stderr warning** instead of being silently dropped from
+  listings and sidecars. New test
+  `internal/session/cursor_malformed_test.go`.
+- **`--tool` is validated and zero-arg discovery is tool-aware.** Unknown
+  values error, `--tool cursor` discovers `state.vscdb`, and forced loaders
+  reject format mismatches such as a Claude JSONL under `--tool cursor`. New
+  test `cmd/excise/tool_flag_test.go`.
+- **Empty or separator-only cut ranges are rejected before commit** (`cut ","`
+  and `cut ""` no longer create snapshots or log phantom edits). New test
+  `cmd/excise/cut_empty_range_test.go`.
+
 ## [0.11.0] — 2026-11-16
 
 ### Fixed

@@ -29,7 +29,7 @@ import (
 	"github.com/SuperMarioYL/excise/internal/tui"
 )
 
-var version = "0.11.0"
+var version = "0.12.0"
 
 func main() {
 	root := newRootCmd()
@@ -207,16 +207,44 @@ func sessionPathFromArgs(cmd *cobra.Command, args []string, current string) stri
 
 // loadSession resolves the session path and dispatches to the right loader.
 func loadSession(gf *globalFlags) (*session.Session, error) {
+	tool := strings.ToLower(strings.TrimSpace(gf.toolFlag))
+	if tool == "" {
+		tool = "auto"
+	}
+	switch tool {
+	case "auto", "claude", "cursor":
+	default:
+		return nil, fmt.Errorf("invalid --tool %q (want auto|claude|cursor)", gf.toolFlag)
+	}
 	path := gf.sessionArg
 	if path == "" {
-		p, err := session.DiscoverNewestClaude()
-		if err != nil {
-			return nil, fmt.Errorf("no session path given and auto-discovery failed: %w", err)
+		var p string
+		var err error
+		switch tool {
+		case "cursor":
+			p, err = session.DefaultCursorPath()
+			if err != nil {
+				return nil, fmt.Errorf("no session path given and Cursor discovery failed: %w", err)
+			}
+		case "claude":
+			p, err = session.DiscoverNewestClaude()
+			if err != nil {
+				return nil, fmt.Errorf("no session path given and auto-discovery failed: %w", err)
+			}
+		default: // auto: prefer Claude, fall back to Cursor
+			p, err = session.DiscoverNewestClaude()
+			if err != nil {
+				cp, cerr := session.DefaultCursorPath()
+				if cerr != nil {
+					return nil, fmt.Errorf("no session path given and auto-discovery failed: %w", err)
+				}
+				p = cp
+			}
 		}
 		path = p
 		fmt.Fprintln(os.Stderr, "excise: auto-discovered", path)
 	}
-	switch strings.ToLower(gf.toolFlag) {
+	switch tool {
 	case "claude":
 		return session.LoadWithTool(session.ToolClaude, path)
 	case "cursor":
@@ -341,6 +369,9 @@ func commitExcise(s *session.Session, seeds map[string]bool, gf *globalFlags, so
 	if abs, err := filepath.Abs(writeTarget); err == nil {
 		writeTarget = abs
 	}
+	if err := s.CheckTargetUnchanged(); err != nil {
+		return err
+	}
 
 	var snap *safety.Snapshot
 	// Only snapshot when the write target already exists. On a first sidecar cut
@@ -462,6 +493,9 @@ func parseRange(spec string, count int) ([]int, error) {
 		if i < 1 || i > count {
 			return nil, fmt.Errorf("turn %d out of range (have %d turns)", i, count)
 		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("empty turn range %q", spec)
 	}
 	sort.Ints(out)
 	return out, nil

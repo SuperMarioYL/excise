@@ -139,6 +139,9 @@ func (r *RemoteReranker) Rerank(ctx context.Context, s *session.Session, shortli
 	if err != nil {
 		return nil, err
 	}
+	if err := verifyRerankMatches(shortlist, replies); err != nil {
+		return nil, err
+	}
 	return mergeReplies(shortlist, replies), nil
 }
 

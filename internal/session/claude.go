@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -171,6 +172,7 @@ func (l *ClaudeLoader) Load(path string) (*Session, error) {
 		return nil, fmt.Errorf("scan %s: %w", path, err)
 	}
 	SortByTimestamp(sess.Turns)
+	captureTargetIdentity(sess)
 	return sess, nil
 }
 
@@ -335,6 +337,7 @@ func emitClaudeTurns(w io.Writer, turns []Turn) error {
 		if len(raw) == 0 {
 			continue
 		}
+		raw = rewriteClaudeParentUUID(raw, t.ParentID)
 		if _, err := w.Write(raw); err != nil {
 			return err
 		}
@@ -343,4 +346,45 @@ func emitClaudeTurns(w io.Writer, turns []Turn) error {
 		}
 	}
 	return nil
+}
+
+// claudeParentUUIDPattern matches a top-level JSON "parentUuid" field and its
+// string-or-null value, so the writer can patch only that value while keeping
+// every other byte of the line verbatim.
+var claudeParentUUIDPattern = regexp.MustCompile(`("parentUuid"[ \t\r\n]*:[ \t\r\n]*)("(?:[^"\\]|\\.)*"|null)`)
+
+// rewriteClaudeParentUUID returns raw with its parentUuid value replaced by
+// desired (null when desired is empty). When deserialized target is the same
+// as the line's current parentUuid (or the line is not Claude-shaped JSON),
+// raw is returned unchanged — keeping leaf cuts and untouched records
+// byte-identical to previous releases.
+func rewriteClaudeParentUUID(raw []byte, desired string) []byte {
+	// Leave preserved verbatim rows (unparseable lines, noise rows) untouched:
+	// only valid Claude-shaped JSON records participate in parent rewriting.
+	var probe claudeLine
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return raw
+	}
+	if probe.ParentUUID == desired {
+		return raw
+	}
+	loc := claudeParentUUIDPattern.FindSubmatchIndex(raw)
+	if loc == nil {
+		return raw
+	}
+	var replacement []byte
+	if desired == "" {
+		replacement = []byte("null")
+	} else {
+		b, err := json.Marshal(desired)
+		if err != nil {
+			return raw
+		}
+		replacement = b
+	}
+	out := make([]byte, 0, len(raw)+len(replacement))
+	out = append(out, raw[:loc[4]]...)
+	out = append(out, replacement...)
+	out = append(out, raw[loc[5]:]...)
+	return out
 }

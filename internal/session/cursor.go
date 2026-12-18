@@ -112,10 +112,23 @@ func (l *CursorLoader) Detect(path string) bool {
 	return false
 }
 
-// Load picks the sqlite or jsonl branch by suffix.
+// Load picks the sqlite or jsonl branch by suffix. For a sqlite source whose
+// sidecar <db>.excised.jsonl already exists, the sidecar is loaded as the
+// current edited transcript so repeated cuts accumulate instead of being
+// rebuilt from the untouched live database (which would revert prior cuts).
 func (l *CursorLoader) Load(path string) (*Session, error) {
 	lower := strings.ToLower(path)
 	if strings.HasSuffix(lower, ".vscdb") || strings.HasSuffix(lower, ".sqlite") {
+		sidecar := path + ".excised.jsonl"
+		if fi, err := os.Stat(sidecar); err == nil && !fi.IsDir() {
+			s, err := l.loadJSONL(sidecar)
+			if err != nil {
+				return nil, err
+			}
+			s.SourcePath = path
+			captureTargetIdentity(s)
+			return s, nil
+		}
 		return l.loadSqlite(path)
 	}
 	return l.loadJSONL(path)
@@ -170,6 +183,7 @@ func (l *CursorLoader) loadJSONL(path string) (*Session, error) {
 		return nil, fmt.Errorf("scan %s: %w", path, err)
 	}
 	SortByTimestamp(sess.Turns)
+	captureTargetIdentity(sess)
 	return sess, nil
 }
 
@@ -206,20 +220,43 @@ func (l *CursorLoader) loadSqlite(path string) (*Session, error) {
 		ComposerID: bestComposer,
 		SessionID:  bestComposer,
 	}
+	var malformed []string
 	for _, r := range rows {
 		if r.composer != bestComposer {
 			continue
 		}
 		var b cursorBubble
 		if err := json.Unmarshal(r.value, &b); err != nil {
+			// Preserve the row as a clearly marked system placeholder instead of
+			// silently dropping it: an incomplete sidecar must never be reported
+			// as a clean success. Non-JSON values are re-encoded as a JSON string
+			// so the sidecar envelope itself stays valid JSON.
+			malformed = append(malformed, r.bubble)
+			raw := r.value
+			if !json.Valid(raw) {
+				if enc, encErr := json.Marshal(string(raw)); encErr == nil {
+					raw = enc
+				}
+			}
+			sess.Turns = append(sess.Turns, Turn{
+				ID:      r.bubble,
+				Role:    RoleSystem,
+				Preview: fmt.Sprintf("[unparseable Cursor bubble %s, preserved verbatim]", r.bubble),
+				Raw:     raw,
+			})
 			continue
 		}
 		sess.Turns = append(sess.Turns, bubbleToTurn(&b, r.value, 0))
+	}
+	if len(malformed) > 0 {
+		fmt.Fprintf(os.Stderr, "excise: warning: %d malformed Cursor bubble(s) preserved as system placeholders: %s\n",
+			len(malformed), strings.Join(malformed, ", "))
 	}
 	if len(sess.Turns) == 0 {
 		return nil, errors.New("no parseable bubbles for the largest composer")
 	}
 	SortByTimestamp(sess.Turns)
+	captureTargetIdentity(sess)
 	return sess, nil
 }
 

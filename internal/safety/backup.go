@@ -19,6 +19,8 @@
 package safety
 
 import (
+	"bufio"
+	"bytes"
 	"compress/gzip"
 	"encoding/json"
 	"fmt"
@@ -73,7 +75,10 @@ func BeforeWrite(sessionID, sourcePath string) (*Snapshot, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	pruneOld(dir)
+	// Sweep every session directory under the snapshots root, not just the
+	// current one, so old snapshots from other sessions also expire. The
+	// current session directory (just created) is kept even while empty.
+	pruneOld(filepath.Join(root, snapshotsSubdir), dir)
 
 	src, err := os.Open(sourcePath)
 	if err != nil {
@@ -235,7 +240,8 @@ func Rollback(snapshotID, dest string) error {
 }
 
 // lookupSourcePath scans the edit log for the most recent entry that
-// references snapshotID and returns its source_path.
+// references snapshotID and returns its source_path. Malformed lines are
+// skipped so one corrupt entry never hides every later snapshot.
 func lookupSourcePath(snapshotID string) (string, error) {
 	root, err := Root()
 	if err != nil {
@@ -247,12 +253,17 @@ func lookupSourcePath(snapshotID string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
-	dec := json.NewDecoder(f)
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	var found string
-	for {
+	for sc.Scan() {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
+			continue
+		}
 		var entry map[string]any
-		if err := dec.Decode(&entry); err != nil {
-			break
+		if err := json.Unmarshal(line, &entry); err != nil {
+			continue
 		}
 		snap, _ := entry["snapshot"].(string)
 		// snapshot field may be stored as the absolute path; compare both
@@ -266,22 +277,43 @@ func lookupSourcePath(snapshotID string) (string, error) {
 	return found, nil
 }
 
-func pruneOld(dir string) {
-	entries, err := os.ReadDir(dir)
+// pruneOld deletes *.jsonl.gz snapshots older than the retention window from
+// every session directory under base (the snapshots root), removing session
+// directories that become empty. Non-snapshot files are left untouched.
+func pruneOld(base, keepDir string) {
+	sessionDirs, err := os.ReadDir(base)
 	if err != nil {
 		return
 	}
 	cutoff := time.Now().Add(-snapshotRetention)
-	for _, e := range entries {
-		if e.IsDir() {
+	for _, sd := range sessionDirs {
+		if !sd.IsDir() {
 			continue
 		}
-		fi, err := e.Info()
+		dir := filepath.Join(base, sd.Name())
+		entries, err := os.ReadDir(dir)
 		if err != nil {
 			continue
 		}
-		if fi.ModTime().Before(cutoff) {
-			_ = os.Remove(filepath.Join(dir, e.Name()))
+		remaining := 0
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl.gz") {
+				remaining++
+				continue
+			}
+			fi, err := e.Info()
+			if err != nil {
+				remaining++
+				continue
+			}
+			if fi.ModTime().Before(cutoff) {
+				_ = os.Remove(filepath.Join(dir, e.Name()))
+			} else {
+				remaining++
+			}
+		}
+		if remaining == 0 && filepath.Clean(dir) != filepath.Clean(keepDir) {
+			_ = os.Remove(dir)
 		}
 	}
 }

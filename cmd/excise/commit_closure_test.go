@@ -117,3 +117,98 @@ func idSet(v any) map[string]bool {
 	}
 	return out
 }
+
+// fix-cursor-recut-loads-existing-sidecar: two sequential cuts on one
+// state.vscdb must accumulate in the sidecar and log the delta of the second
+// cut (matching its confirmed preview), not revert the first cut by rebuilding
+// from the live database.
+func TestCursorRecutAccumulatesAndLogsDelta(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	dir := t.TempDir()
+	db := filepath.Join(dir, "state.vscdb")
+	createCursorDBAt(t, db, [][2]string{
+		cursorBubbleRow("c1", "b-1", "one"),
+		cursorBubbleRow("c1", "b-2", "two"),
+		cursorBubbleRow("c1", "b-3", "three"),
+		cursorBubbleRow("c1", "b-4", "four"),
+	})
+	liveBefore, err := os.ReadFile(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gf := &globalFlags{yes: true, force: true}
+
+	s1, err := session.LoadWithTool(session.ToolCursor, db)
+	if err != nil {
+		t.Fatalf("first load: %v", err)
+	}
+	if err := commitExcise(s1, map[string]bool{"b-2": true}, gf, "cut 2"); err != nil {
+		t.Fatalf("first commit: %v", err)
+	}
+
+	s2, err := session.LoadWithTool(session.ToolCursor, db)
+	if err != nil {
+		t.Fatalf("second load: %v", err)
+	}
+	var ids2 []string
+	for _, turn := range s2.Turns {
+		ids2 = append(ids2, turn.ID)
+	}
+	if strings.Join(ids2, ",") != "b-1,b-3,b-4" {
+		t.Fatalf("second load turns = %v, want sidecar state [b-1 b-3 b-4]", ids2)
+	}
+
+	// Capture the confirmation preview printed by commitExcise.
+	origStdout := os.Stdout
+	capFile, err := os.CreateTemp(t.TempDir(), "stdout-*.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = capFile
+	commitErr := commitExcise(s2, map[string]bool{"b-3": true}, gf, "cut 3")
+	os.Stdout = origStdout
+	_ = capFile.Close()
+	if commitErr != nil {
+		t.Fatalf("second commit: %v", commitErr)
+	}
+	previewBytes, _ := os.ReadFile(capFile.Name())
+	preview := string(previewBytes)
+	if !strings.Contains(preview, "b-3") || !strings.Contains(preview, "Will remove 1 turn(s)") {
+		t.Errorf("second preview did not advertise removing b-3:\n%s", preview)
+	}
+
+	sidecar, err := os.ReadFile(db + ".excised.jsonl")
+	if err != nil {
+		t.Fatalf("read final sidecar: %v", err)
+	}
+	final := string(sidecar)
+	if strings.Contains(final, "b-2") || strings.Contains(final, "b-3") {
+		t.Errorf("final sidecar should omit both b-2 and b-3:\n%s", final)
+	}
+	if !strings.Contains(final, "b-1") || !strings.Contains(final, "b-4") {
+		t.Errorf("final sidecar missing retained b-1/b-4:\n%s", final)
+	}
+	liveAfter, err := os.ReadFile(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(liveAfter) != string(liveBefore) {
+		t.Error("live state.vscdb bytes changed")
+	}
+
+	entries := editLogEntries(t, home)
+	if len(entries) != 2 {
+		t.Fatalf("edit log entries = %d, want 2", len(entries))
+	}
+	secondRemoved := idSet(entries[1]["removed_ids"])
+	if len(secondRemoved) != 1 || !secondRemoved["b-3"] {
+		t.Errorf("second entry removed_ids = %v, want delta [b-3]", entries[1]["removed_ids"])
+	}
+	secondSeeds := idSet(entries[1]["seed_ids"])
+	if len(secondSeeds) != 1 || !secondSeeds["b-3"] {
+		t.Errorf("second entry seed_ids = %v, want [b-3]", entries[1]["seed_ids"])
+	}
+}

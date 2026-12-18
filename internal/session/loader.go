@@ -83,6 +83,64 @@ type Session struct {
 	ComposerID string // Cursor only: bubble group id
 	SessionID  string // Claude only: session uuid; Cursor: composer uuid
 	Turns      []Turn
+	// TargetIdentity records the write target's on-disk identity at load time.
+	// commitExcise re-stats before mutating the file so a turn appended after
+	// load is never silently overwritten. Nil for sessions constructed without
+	// a loader (tests), which disables the check.
+	TargetIdentity *TargetIdentity
+}
+
+// TargetIdentity is the stat snapshot taken when a session is loaded.
+type TargetIdentity struct {
+	Path        string
+	Exists      bool
+	Size        int64
+	ModTimeNano int64
+}
+
+func captureTargetIdentity(s *Session) {
+	if s == nil {
+		return
+	}
+	target := WriteTarget(s)
+	if abs, err := filepath.Abs(target); err == nil {
+		target = abs
+	}
+	id := &TargetIdentity{Path: target}
+	if fi, err := os.Stat(target); err == nil && !fi.IsDir() {
+		id.Exists = true
+		id.Size = fi.Size()
+		id.ModTimeNano = fi.ModTime().UnixNano()
+	}
+	s.TargetIdentity = id
+}
+
+// CheckTargetUnchanged compares the current write target against the identity
+// recorded at load time. It returns a "session changed on disk" error when the
+// file was modified or appeared/disappeared since load.
+func (s *Session) CheckTargetUnchanged() error {
+	if s == nil || s.TargetIdentity == nil {
+		return nil
+	}
+	target := WriteTarget(s)
+	if abs, err := filepath.Abs(target); err == nil {
+		target = abs
+	}
+	id := s.TargetIdentity
+	fi, err := os.Stat(target)
+	if id.Exists {
+		if err != nil {
+			return fmt.Errorf("session changed on disk: %s is no longer accessible (%v); reload and retry", target, err)
+		}
+		if fi.IsDir() || fi.Size() != id.Size || fi.ModTime().UnixNano() != id.ModTimeNano {
+			return fmt.Errorf("session changed on disk: %s was modified after it was loaded; reload and retry", target)
+		}
+		return nil
+	}
+	if err == nil {
+		return fmt.Errorf("session changed on disk: %s appeared after the session was loaded; reload and retry", target)
+	}
+	return nil
 }
 
 // Loader is the contract every format reader satisfies.
@@ -119,13 +177,23 @@ func LoadAuto(path string) (*Session, error) {
 	return ld.Load(path)
 }
 
-// LoadWithTool forces a specific loader.
+// LoadWithTool forces a specific loader. A forced tool must match the file's
+// detected format: running --tool cursor on a Claude JSONL (or vice versa)
+// fails loudly instead of emitting unparseable turns.
 func LoadWithTool(tool Tool, path string) (*Session, error) {
 	switch tool {
 	case ToolClaude:
-		return (&ClaudeLoader{}).Load(path)
+		l := &ClaudeLoader{}
+		if !l.Detect(path) {
+			return nil, fmt.Errorf("format mismatch: %s is not a Claude Code JSONL session (--tool claude)", path)
+		}
+		return l.Load(path)
 	case ToolCursor:
-		return (&CursorLoader{}).Load(path)
+		l := &CursorLoader{}
+		if !l.Detect(path) {
+			return nil, fmt.Errorf("format mismatch: %s is not a Cursor session (--tool cursor)", path)
+		}
+		return l.Load(path)
 	default:
 		return LoadAuto(path)
 	}
@@ -201,6 +269,7 @@ func previewText(s string) string {
 	// collapse whitespace
 	var b strings.Builder
 	prevSpace := false
+	runes := 0
 	for _, r := range s {
 		if r == '\n' || r == '\r' || r == '\t' {
 			r = ' '
@@ -214,7 +283,8 @@ func previewText(s string) string {
 			prevSpace = false
 		}
 		b.WriteRune(r)
-		if b.Len() >= 120 {
+		runes++
+		if runes >= 120 {
 			break
 		}
 	}

@@ -135,12 +135,46 @@ func Excise(turns []Turn, toCut map[string]bool) []Turn {
 	}
 	g := BuildGraph(turns)
 	closure := g.Closure(turns, toCut)
+	// Surviving Claude turns that named a removed turn as their parentUuid
+	// would point at a uuid that no longer exists in the emitted file. Rewrite
+	// the in-memory ParentID to the nearest surviving ancestor (or "" when none
+	// survives) using the pre-cut turns so ClaudeWriter can patch only that
+	// field on the raw line.
+	byID := make(map[string]Turn, len(turns))
+	for _, t := range turns {
+		byID[t.ID] = t
+	}
 	out := make([]Turn, 0, len(turns))
 	for _, t := range turns {
 		if closure[t.ID] {
 			continue
 		}
+		if t.ParentID != "" && closure[t.ParentID] {
+			t.ParentID = nearestSurvivingAncestor(t.ParentID, closure, byID)
+		}
 		out = append(out, t)
 	}
 	return out
+}
+
+// nearestSurvivingAncestor walks removed parent links from parentID until it
+// finds a surviving turn id. It returns "" when the chain ends (or cycles)
+// before reaching a survivor.
+func nearestSurvivingAncestor(parentID string, removed map[string]bool, byID map[string]Turn) string {
+	visited := map[string]bool{}
+	for parentID != "" {
+		if !removed[parentID] {
+			return parentID
+		}
+		if visited[parentID] {
+			return ""
+		}
+		visited[parentID] = true
+		t, ok := byID[parentID]
+		if !ok {
+			return ""
+		}
+		parentID = t.ParentID
+	}
+	return ""
 }

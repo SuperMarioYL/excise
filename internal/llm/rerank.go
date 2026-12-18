@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"fmt"
 	"sort"
 
 	"github.com/SuperMarioYL/excise/internal/session"
@@ -51,7 +52,28 @@ func (r *OllamaReranker) Rerank(ctx context.Context, s *session.Session, shortli
 	if err != nil {
 		return nil, err
 	}
+	if err := verifyRerankMatches(shortlist, replies); err != nil {
+		return nil, err
+	}
 	return mergeReplies(shortlist, replies), nil
+}
+
+// verifyRerankMatches rejects a syntactically valid reply that references no
+// shortlist turn_id at all (e.g. [{"foo":"bar"}] or an invented id). Without
+// this check mergeReplies drops every unmatched entry and returns a nil error,
+// so callers report UsedLLM=true and skip the documented fallback even though
+// the model's verdict was useless.
+func verifyRerankMatches(shortlist []suggest.TurnScore, replies []rerankReply) error {
+	ids := make(map[string]bool, len(shortlist))
+	for _, ts := range shortlist {
+		ids[ts.TurnID] = true
+	}
+	for _, r := range replies {
+		if r.TurnID != "" && ids[r.TurnID] {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: no reply turn_id matched the shortlist", ErrLLMUnavailable)
 }
 
 // mergeReplies builds the reordered TurnScore slice. It is split out for

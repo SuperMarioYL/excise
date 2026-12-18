@@ -94,7 +94,7 @@ go run ./cmd/excise pick session.jsonl
 
 ## 配置
 
---tool 可选 auto、claude、cursor。显式 --session 路径优先于位置参数。cut 使用从 1 开始的 5-7,9 等范围；--dry-run 展示差异，--yes 确认真实写入，--force 跳过依赖警告。快照放在 ~/.excise，后续写快照时清理超过 30 天的旧项；编辑日志记录绝对路径，因此 rollback ID 可从任意工作目录恢复到原文件。rollback --list 列出 ID，rollback ID --to path 显式指定恢复目标。可选 excise.toml 从项目或 XDG 配置加载，[llm] 支持 backend、model、host、top_n、timeout_sec、provider、api_key、api_key_env 与 base_url；即使配合 --llm，显式 --top N 仍限制打印行数。
+--tool 可选 auto、claude、cursor；未知取值与格式不匹配都会报错，零参数自动发现会按所选工具进行。显式 --session 路径优先于位置参数。cut 使用从 1 开始的 5-7,9 等范围，并拒绝空范围或仅含分隔符的范围；--dry-run 展示差异，--yes 确认真实写入，--force 跳过依赖警告。若载入后会话文件在磁盘上发生变化，commit 会中止。Claude 中间轮次删除会把幸存记录的 parentUuid 改写为最近的幸存祖先（或 null）。Cursor SQLite 的连续删除会累积到已有的 .excised.jsonl 旁路文件，不修改在线数据库，并将畸形 bubble 行保留为带警告的系统占位轮次。快照放在 ~/.excise，后续写快照时会跨所有会话目录清理超过 30 天的旧项；编辑日志记录绝对路径，因此 rollback ID 可从任意工作目录恢复到原文件，并会跳过格式损坏的日志行。rollback --list 列出 ID，rollback ID --to path 显式指定恢复目标。可选 excise.toml 从项目或 XDG 配置加载，[llm] 支持 backend、model、host、top_n、timeout_sec、provider、api_key、api_key_env 与 base_url；即使配合 --llm，显式 --top N 仍限制打印行数，返回的 turn_id 与候选列表无一匹配时会回退到启发式排序。
 
 ## 集成与职责分工
 
