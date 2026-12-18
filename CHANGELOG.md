@@ -15,11 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Repeated Cursor SQLite cuts accumulate in the existing sidecar.** Loading
   a `state.vscdb` with `<db>.excised.jsonl` present reads the edited sidecar
   instead of rebuilding from the live database, so a second cut no longer
-  restores the first cut's removals. The live database stays untouched and the
-  edit log records each delta. New tests
+  restores the first cut's removals. Sidecar writes unwrap a stored envelope
+  before re-enveloping, so repeated cuts keep each row single-enveloped and
+  readable. The live database stays untouched and the edit log records each
+  delta. New tests
   `internal/session/cursor_recut_test.go` and `cmd/excise/commit_closure_test.go`.
 - **Commits abort when the transcript changed on disk after load.** The loader
-  records the write target's size/mtime; `commitExcise` re-stats before
+  records the write target's size/mtime/inode; `commitExcise` re-stats before
   snapshotting, rewriting, or logging. New test
   `cmd/excise/stale_session_test.go`.
 - **Malformed edit-log lines no longer hide later rollback entries.**

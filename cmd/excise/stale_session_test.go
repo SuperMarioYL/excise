@@ -129,6 +129,61 @@ func TestCommitPreservesTurnAppendedBeforeLoad(t *testing.T) {
 	}
 }
 
+// Replacing the file with same-size, same-mtime content (new inode) must also
+// be detected, not just a size-changing append.
+func TestCommitAbortsOnSameSizeFileReplacement(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	src := copySimpleFixture(t)
+	s, err := session.LoadAuto(src)
+	if err != nil {
+		t.Fatalf("LoadAuto: %v", err)
+	}
+	orig, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modified := strings.Replace(string(orig), "sunlight", "sunlighx", 1)
+	if modified == string(orig) {
+		t.Fatal("fixture modification did not change any bytes")
+	}
+	tmp := src + ".replacement"
+	if err := os.WriteFile(tmp, []byte(modified), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(tmp, fi.ModTime(), fi.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, src); err != nil {
+		t.Fatal(err)
+	}
+
+	gf := &globalFlags{yes: true, force: true}
+	err = commitExcise(s, map[string]bool{"u-0003": true}, gf, "cut test")
+	if err == nil || !strings.Contains(err.Error(), "changed on disk") {
+		t.Fatalf("commitExcise error = %v; want a disk-change error", err)
+	}
+	after, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != modified {
+		t.Error("aborted commit modified the session file")
+	}
+	if snaps := snapshotFiles(t, home); len(snaps) != 0 {
+		t.Errorf("aborted commit created snapshot(s): %v", snaps)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".excise", "edit_log.jsonl")); err == nil {
+		t.Error("aborted commit wrote an edit-log entry")
+	}
+}
+
 // A normal unmodified session still commits as before.
 func TestCommitUnmodifiedSessionStillWorks(t *testing.T) {
 	home := t.TempDir()

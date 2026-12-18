@@ -96,6 +96,7 @@ type TargetIdentity struct {
 	Exists      bool
 	Size        int64
 	ModTimeNano int64
+	info        os.FileInfo // identifies the inode so a same-size/same-mtime replacement is detected
 }
 
 func captureTargetIdentity(s *Session) {
@@ -111,6 +112,7 @@ func captureTargetIdentity(s *Session) {
 		id.Exists = true
 		id.Size = fi.Size()
 		id.ModTimeNano = fi.ModTime().UnixNano()
+		id.info = fi
 	}
 	s.TargetIdentity = id
 }
@@ -132,7 +134,8 @@ func (s *Session) CheckTargetUnchanged() error {
 		if err != nil {
 			return fmt.Errorf("session changed on disk: %s is no longer accessible (%v); reload and retry", target, err)
 		}
-		if fi.IsDir() || fi.Size() != id.Size || fi.ModTime().UnixNano() != id.ModTimeNano {
+		if fi.IsDir() || fi.Size() != id.Size || fi.ModTime().UnixNano() != id.ModTimeNano ||
+			(id.info != nil && !os.SameFile(id.info, fi)) {
 			return fmt.Errorf("session changed on disk: %s was modified after it was loaded; reload and retry", target)
 		}
 		return nil

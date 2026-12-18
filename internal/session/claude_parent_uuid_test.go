@@ -140,6 +140,32 @@ func TestClaudeRemovedChainResolvesToSurvivor(t *testing.T) {
 	t.Fatal("a-0002 should survive")
 }
 
+// Preserved verbatim rows (parseable noise rows without a uuid) must not have
+// their parentUuid rewritten even when they happen to carry one.
+func TestClaudeNoiseRowParentUUIDPreservedVerbatim(t *testing.T) {
+	path := writeFixtureCopy(t, fixtureSimple)
+	noise := `{"type":"queue-operation","parentUuid":"a-0001","note":"noise"}`
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(noise + "\n"); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	writeExcision(t, path, map[string]bool{"a-0001": true})
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(after), noise) {
+		t.Errorf("noise row was rewritten instead of preserved verbatim:\n%s", after)
+	}
+}
+
 // When no ancestor survives, the rewritten parentUuid is null.
 func TestClaudeNoSurvivingAncestorWritesNull(t *testing.T) {
 	path := writeFixtureCopy(t, fixtureSimple)

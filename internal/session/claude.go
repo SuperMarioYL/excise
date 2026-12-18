@@ -360,9 +360,11 @@ var claudeParentUUIDPattern = regexp.MustCompile(`("parentUuid"[ \t\r\n]*:[ \t\r
 // byte-identical to previous releases.
 func rewriteClaudeParentUUID(raw []byte, desired string) []byte {
 	// Leave preserved verbatim rows (unparseable lines, noise rows) untouched:
-	// only valid Claude-shaped JSON records participate in parent rewriting.
+	// only valid Claude turn records (those carrying a uuid) participate in
+	// parent rewriting. Unparseable lines fail to unmarshal; queue-operation /
+	// hook noise rows parse but have no uuid.
 	var probe claudeLine
-	if err := json.Unmarshal(raw, &probe); err != nil {
+	if err := json.Unmarshal(raw, &probe); err != nil || probe.UUID == "" {
 		return raw
 	}
 	if probe.ParentUUID == desired {

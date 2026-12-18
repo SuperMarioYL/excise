@@ -400,9 +400,30 @@ func (w *CursorWriter) writeJSONL(s *Session) error {
 	return os.Rename(tmpPath, s.SourcePath)
 }
 
+// unwrapCursorEnvelope returns the bare bubble payload from an already
+// enveloped sidecar/JSONL line. Turns loaded from a Cursor JSONL file (including
+// an existing .excised.jsonl sidecar) keep the whole envelope line in Turn.Raw
+// so jsonl round-trips stay verbatim; writeSidecar must not wrap that envelope
+// a second time, or a repeated cut nests bubble inside bubble and corrupts the
+// transcript for subsequent loads.
+func unwrapCursorEnvelope(raw []byte) []byte {
+	var env cursorEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil || env.ComposerID == "" {
+		return raw
+	}
+	bubble := bytes.TrimSpace(env.Bubble)
+	if len(bubble) == 0 {
+		return raw
+	}
+	return bubble
+}
+
 func emitCursorEnvelopes(w io.Writer, s *Session) error {
 	for _, t := range s.Turns {
-		env := cursorEnvelope{ComposerID: s.ComposerID, Bubble: json.RawMessage(t.Raw)}
+		env := cursorEnvelope{
+			ComposerID: s.ComposerID,
+			Bubble:     json.RawMessage(unwrapCursorEnvelope(t.Raw)),
+		}
 		line, err := dumpJSONLine(env)
 		if err != nil {
 			return err
